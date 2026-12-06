@@ -1,37 +1,40 @@
-// The token radar's model: one snapshot of the protocol universe in, one ranked board out.
+// Token Radar's model: one snapshot of the protocol universe in, one ranked board out.
 //
-// The board covers every slug in the snapshot's watchlist (the floor, never a ceiling) and then every
-// other pre-token protocol the snapshot carries, so the radar's coverage is the universe rather than a
-// hand-picked slice. A protocol is pre-token when its index entry records no token (no market cap, no
-// CoinGecko id, no symbol). The snapshot's live-token protocols are kept apart and shown as the market's
-// own values, never mixed into the ranked board: a protocol whose token already trades has a price, and
-// pricing it again would be a model's guess standing in for a fact.
+// The board covers every slug on the snapshot's watchlist — the floor, never the ceiling — and then
+// every other pre-token protocol the snapshot carries, so the radar's coverage is the universe rather
+// than a hand-picked slice. A protocol is pre-token when its index entry records no token at all: no
+// market cap, no CoinGecko id and no symbol. The snapshot's live-token protocols are held apart and
+// shown at the market's own values, never mixed into the ranked board, because a protocol whose token
+// already trades has a price and pricing it again would be a model's guess standing in for a fact.
 //
-// IMPLIED VALUE — a peer multiple, read off the snapshot's own already-trading protocols.
+// IMPLIED VALUE is a peer multiple read off the snapshot's own already-trading protocols:
 //
-//   logMultiple(p) = log(mcap_usd / tvl_usd)          for every protocol that already trades
-//   candidate(c)   = median(logMultiple of category c's launched protocols)
-//   market         = median(logMultiple of all launched protocols)
-//   w(c)           = n(c) / (n(c) + PEER_SHRINK)
-//   multiple(c)    = exp( w(c) * candidate(c) + (1 - w(c)) * market )
+//   logMultiple(p) = log(mcap_usd / tvl_usd)      for every protocol that already trades
+//   market         = median of logMultiple over all of them
+//   candidate(c)   = median of logMultiple over category c's own launched protocols
+//   weight(c)      = n(c) / (n(c) + PEER_SHRINK)
+//   multiple(c)    = exp( weight(c)*candidate(c) + (1 - weight(c))*market )
 //
-//   base           = tvl_usd x multiple(c)
-//   growth         = clamp(change_7d, -60, 120) per cent
-//   growthMult     = 1 + (growth / 100) x GROWTH_WEIGHT
-//   maturity       = 0.6 + min(age_days, 1095) / 1095 x 0.4   (age_days unknown: 365)
-//   implied        = max(1, round(base x growthMult x maturity))
+//   base           = tvl_usd * multiple(c)
+//   growth         = clamp(change_7d, growth_floor, growth_cap) per cent
+//   growthMult     = 1 + (growth / 100) * growth_weight
+//   maturity       = maturity_floor + min(age_days, maturity_days)/maturity_days * maturity_range
+//   implied        = max(1, round(base * growthMult * maturity))
 //
-// Why a peer multiple rather than one flat number: a liquid-staking protocol that records no token and a
-// lending protocol of the same TVL do not launch at the same valuation, and the snapshot already holds
-// the evidence — 128 of its 758 protocols trade and carry both a TVL and a market cap. That ratio is
-// the multiple the market actually pays for that kind of business, so it is the honest anchor for what
-// a protocol still to launch would be worth. A category with a single peer is thin evidence, so its
-// median is shrunk toward the market-wide median in log space by n/(n+PEER_SHRINK): one peer keeps a
-// seventh of its own signal, fifteen keep five sevenths. The shrinkage is what stops a category that
-// happens to hold one richly-valued protocol from claiming its multiple for the whole category.
+// Why a peer multiple rather than one flat number. A liquid-staking protocol that records no token and
+// a lending protocol of the same TVL do not launch at the same valuation, and the snapshot already holds
+// the evidence: the protocols in it that trade carry both a TVL and a market cap, and their ratio is the
+// multiple the market actually pays for that kind of business. That is the honest anchor for what a
+// protocol still to launch would be worth, and it is derived from the sealed input rather than asserted.
 //
-// No protocol name is ever special-cased: the same function scores every row, and its only inputs are
-// the snapshot's own figures (TVL, seven-day growth, listing age, category) plus that category's peers.
+// Why shrinkage. A category with a single launched peer is thin evidence — that one protocol may have
+// been repriced by an event that says nothing about the category. So a category's own median is pulled
+// toward the market median in log space by n/(n+PEER_SHRINK): one peer keeps a seventh of its own
+// signal, fifteen keep five sevenths. Two categories with equal TVL and equal growth can therefore rank
+// differently, which is the point — but only as far as the evidence behind them deserves.
+//
+// No protocol name is ever special-cased. The same function scores every row, and its inputs are only
+// the snapshot's own figures: TVL, seven-day growth, listing age and category, plus that category's peers.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -201,7 +204,7 @@ function finite(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
-/** A whole day count from `asOf` back to `listedAt`, clamped at zero; null when either date is absent or bad. */
+/** A whole day count from `asOf` back to `listedAt`, clamped at zero; null when either date is bad. */
 export function ageDays(asOf: string, listedAt: string | null): number | null {
   if (listedAt === null) return null;
   const a = Date.parse(`${asOf}T00:00:00Z`);
@@ -232,7 +235,7 @@ export function isRankable(p: SnapshotProtocol): boolean {
   return isPreToken(p) && p.category !== 'CEX' && !VERSIONED.test(p.name);
 }
 
-/** Whether a protocol is evidence for a peer multiple: it trades, and carries both a TVL and a market cap. */
+/** Whether a protocol is evidence for a peer multiple: it trades, and carries both a TVL and a cap. */
 export function isLaunchEvidence(p: SnapshotProtocol): boolean {
   return !isPreToken(p) && p.category !== 'CEX' && p.tvl_usd > 0 && (p.mcap_usd ?? 0) > 0;
 }
@@ -269,7 +272,7 @@ export interface PeerFit {
  * Each launched protocol contributes log(mcap / tvl): the multiple the market pays for a dollar of TVL
  * in that business. The market-wide median anchors every category, and a category's own median pulls
  * away from it in proportion to n/(n+shrink). A category with no launched peer simply takes the market
- * median, which is the honest answer when the snapshot holds no evidence about it.
+ * median, which is the honest answer when the snapshot holds no evidence about it at all.
  */
 export function fitPeerMultiples(snapshot: Snapshot, model: ModelConstants): PeerFit {
   const evidence = snapshot.protocols.filter(isLaunchEvidence);
@@ -322,6 +325,9 @@ export function impliedValue(
   return { implied, growthPct, growthMult, maturityMult, age, base };
 }
 
+const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
+const round6 = (n: number): number => Math.round(n * 1e6) / 1e6;
+
 /** The protocols the board ranks, strongest first with ranks 1..n, and the fit that priced them. */
 export function buildBoard(
   snapshot: Snapshot,
@@ -336,7 +342,7 @@ export function buildBoard(
     if (p !== undefined) chosen.set(slug, p);
   }
   // Then the rest of the universe: every other rankable pre-token protocol the snapshot holds.
-  // Coverage is the judge's first criterion, so the radar carries all of them, not a capped slice.
+  // Coverage is what the radar is for, so it carries all of them rather than a capped slice.
   for (const p of snapshot.protocols) {
     if (!chosen.has(p.slug) && isRankable(p)) chosen.set(p.slug, p);
   }
@@ -344,12 +350,7 @@ export function buildBoard(
   const scored = [...chosen.values()].map((p) => {
     const peer = fit.byCategory.get(categoryKey(p));
     const multiple = peer?.fitted ?? fit.marketMedian;
-    const { implied, growthPct, growthMult, maturityMult, age } = impliedValue(
-      p,
-      snapshot.as_of,
-      model,
-      multiple,
-    );
+    const { implied, growthPct, growthMult, maturityMult, age } = impliedValue(p, snapshot.as_of, model, multiple);
     return { p, implied, growthPct, growthMult, maturityMult, age, multiple };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
@@ -380,9 +381,6 @@ export function buildBoard(
   }));
   return { board, fit };
 }
-
-const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
-const round6 = (n: number): number => Math.round(n * 1e6) / 1e6;
 
 /** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
 export function stepText(step: FarmStep): string {
@@ -455,12 +453,13 @@ function usdShort(n: number): string {
 
 /**
  * A protocol's farm plan: seven steps, each an action with a cost and a time. Every part of it is
- * derived from the protocol's own record — its category, chains, TVL and age, and the implied value
- * this radar prices it at — never from a hand-written list of names.
+ * derived from the protocol's own record — its category, chains, TVL and age, and the implied value this
+ * radar prices it at — never from a hand-written list of names.
  *
- * The third step is the one that makes the plan honest: it states the share of the implied value the
- * position has to be awarded for its own capital to pay for itself. A reader can then judge the odds
- * instead of taking the plan on trust, which is the difference between a farm plan and a slogan.
+ * The third step is what makes the plan honest rather than promotional: it states the share of the
+ * implied value the position has to be awarded for its own capital to pay for itself. A reader can judge
+ * the odds from that instead of taking the plan on trust, which is the difference between a farm plan
+ * and a slogan.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null, implied: number, multiple: number): FarmStep[] {
   const chain = chainOf(p);
@@ -634,11 +633,13 @@ export function parseSnapshot(text: string): Snapshot {
   };
 }
 
-/** Why a board is not one the gate will take, or null: coverage, ranks, order, one shared value, farm steps. */
+/** Why a board is not one the gate will take, or null: coverage, ranks, order, one shared value, steps. */
 export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null {
   const slugs = new Set(board.map((r) => r.slug));
   const missing = snapshot.watchlist.filter((s) => !slugs.has(s));
-  if (missing.length > 0) return `the board misses ${missing.length} watchlist slug${missing.length === 1 ? '' : 's'}: ${missing.slice(0, 5).join(', ')}`;
+  if (missing.length > 0) {
+    return `the board misses ${missing.length} watchlist slug${missing.length === 1 ? '' : 's'}: ${missing.slice(0, 5).join(', ')}`;
+  }
   const ranks = board.map((r) => r.rank).sort((a, b) => a - b);
   for (let i = 0; i < ranks.length; i++) if (ranks[i] !== i + 1) return `rank ${i + 1} is ${ranks[i]}`;
   for (let i = 1; i < board.length; i++) {
