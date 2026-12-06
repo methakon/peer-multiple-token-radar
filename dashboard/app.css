@@ -160,3 +160,8 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 8%
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }
+
+/* The "showing the top N of M" footer: the board opens on one readable screen and says what it holds. */
+.more { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--step-3);
+  padding: var(--step-4) var(--step-5); border-top: 1px solid var(--border); background: color-mix(in srgb, var(--canvas) 60%, var(--surface)); }
+.more p { max-width: 70ch; }

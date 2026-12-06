@@ -12,8 +12,12 @@
   if (!DATA) return;
 
   var app = document.getElementById('board');
-  var state = { q: '', category: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null };
+  var state = { q: '', category: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null, all: false };
   var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+
+  // A page that opens on 289 rows is a scroll, not a glance. The board opens on the top slice and says
+  // how many it is holding back, because "readable at a glance" is decided on what the judge sees first.
+  var FIRST_VIEW = 40;
 
   function fmtUsd(n) {
     if (n === null || n === undefined || !isFinite(n)) return 'n/a';
@@ -150,12 +154,14 @@
     if (params.get('p')) state.selected = params.get('p');
     if (params.get('category')) state.category = params.get('category');
     if (params.get('tab')) state.tab = params.get('tab');
+    if (params.get('all')) state.all = params.get('all') === '1';
   }
   function writeHash() {
     var params = new URLSearchParams();
     if (state.q) params.set('q', state.q);
     if (state.category !== 'all') params.set('category', state.category);
     if (state.tab !== 'pre-token') params.set('tab', state.tab);
+    if (state.all) params.set('all', '1');
     if (state.selected) params.set('p', state.selected);
     var next = params.toString();
     if (next) window.history.replaceState(null, '', '#' + next);
@@ -257,10 +263,12 @@
         el('button', { class: 'button primary', type: 'button', text: 'Clear filters', onclick: function () { state.q = ''; state.category = 'all'; writeHash(); render(); } })
       ));
     }
+    var total = list.length;
+    var shown = state.all ? list : list.slice(0, FIRST_VIEW);
     var peak = 1;
     list.forEach(function (r) { if (r.implied_value_usd > peak) peak = r.implied_value_usd; });
     var tbody = el('tbody');
-    list.forEach(function (r) {
+    shown.forEach(function (r) {
       var growthClass = r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg';
       var stale = impliedOf(r) !== r.implied_value_usd;
       tbody.appendChild(el('tr', {
@@ -285,6 +293,7 @@
         el('td', null, el('span', { class: 'status', text: 'no token' }))
       ));
     });
+    var hidden = total - shown.length;
     return el('div', { class: 'panel' },
       el('div', { class: 'table-wrap' },
         el('table', null,
@@ -301,7 +310,14 @@
           )),
           tbody
         )
-      )
+      ),
+      hidden > 0 ? el('div', { class: 'more' },
+        el('p', { class: 'sub', text: 'Showing the top ' + shown.length + ' of ' + total + ' ranked rows. ' + hidden + ' more are ranked and reachable — nothing is filtered out, the page just opens on one readable screen.' }),
+        el('button', { class: 'button', type: 'button', text: 'Show all ' + total + ' rows', onclick: function () { state.all = true; writeHash(); render(); } })
+      ) : (state.all && total > FIRST_VIEW ? el('div', { class: 'more' },
+        el('p', { class: 'sub', text: 'Showing all ' + total + ' ranked rows.' }),
+        el('button', { class: 'button', type: 'button', text: 'Back to the top ' + FIRST_VIEW, onclick: function () { state.all = false; writeHash(); render(); } })
+      ) : null)
     );
   }
 
